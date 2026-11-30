@@ -9,11 +9,28 @@
     <% } else { %>
     <meta name="description" content="Discover student stories, campus news, and international student insights at Cannoga College in Ottawa, Ontario, Canada.">
     <% } %>
+    <meta name="application-name" content="Cannoga College">
+    <meta property="og:site_name" content="Cannoga College">
     <% if (typeof ogImage !== 'undefined' && ogImage) { %>
     <meta property="og:image" content="<%= ogImage %>">
     <meta property="og:title" content="<%= title %>">
     <meta property="og:description" content="<%= typeof metaDescription !== 'undefined' ? metaDescription : '' %>">
     <meta property="og:type" content="article">
+    <% } else { %>
+    <meta property="og:title" content="<%= typeof title !== 'undefined' && title ? title : 'Cannoga College Blog' %>">
+    <meta property="og:description" content="<%= typeof metaDescription !== 'undefined' && metaDescription ? metaDescription : 'Discover student stories, campus news, and international student insights at Cannoga College in Ottawa, Ontario, Canada.' %>">
+    <meta property="og:type" content="website">
+    <% } %>
+    <% if (typeof isHome !== 'undefined' && isHome) { %>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "name": "Cannoga College",
+      "alternateName": ["Cannoga College Blog", "Cannoga"],
+      "url": "https://ourblogs.cannogacollege.ca/"
+    }
+    </script>
     <% } %>
     <link href="/css/output.css?v=<%= Math.random() %>" rel="stylesheet">
     <link rel="icon" href="/favicon.ico" type="image/x-icon">

@@ -147,9 +147,10 @@ router.get('/', async (req, res) => {
     });
 
     const fullPage = await ejs.renderFile(path.join(__dirname, '../views/layouts/main.ejs'), {
-      title: category ? `Blog - ${category} | Cannoga Blog` : (search ? `Search: ${search} | Cannoga Blog` : 'Cannoga Blog'),
+      title: category ? `${category} | Cannoga College Blog` : (search ? `Search: ${search} | Cannoga College Blog` : 'Cannoga College Blog'),
       metaDescription: category ? `Read articles about ${category} from Cannoga College student ambassadors.` : 'Stories and insights from Cannoga College student ambassadors sharing their experiences studying and living in Canada.',
       ogImage: null,
+      isHome: !category && !search && page === 1,
       body: blogContent
     });
 
@@ -230,9 +231,10 @@ router.get('/:slug', async (req, res) => {
     });
 
     const fullPage = await ejs.renderFile(path.join(__dirname, '../views/layouts/main.ejs'), {
-      title: post.title ? `${post.title} | Cannoga Blog` : 'Cannoga Blog',
-      metaDescription: post.excerpt || (post.content ? post.content.replace(/<[^>]*>/g, '').substring(0, 160) : 'Cannoga Blog Post'),
+      title: post.title ? `${post.title} | Cannoga College Blog` : 'Cannoga College Blog',
+      metaDescription: post.excerpt || (post.content ? post.content.replace(/<[^>]*>/g, '').substring(0, 160) : 'Cannoga College Blog Post'),
       ogImage: post.imageUrl || post.og_image || null,
+      isHome: false,
       body: blogContent
     });
 
