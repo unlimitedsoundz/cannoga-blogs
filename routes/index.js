@@ -1,4 +1,6 @@
 const express = require('express');
+const ejs = require('ejs');
+const path = require('path');
 const { createClient } = require('@supabase/supabase-js');
 const router = express.Router();
 
@@ -13,6 +15,69 @@ if (!supabaseUrl || !supabaseKey) {
 }
 
 const supabase = createClient(supabaseUrl, supabaseKey);
+
+// In-memory cache with request coalescing to prevent concurrent crawls from overwhelming Supabase
+const CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedBlogs = null;
+let cacheTimestamp = 0;
+let inFlightFetch = null;
+
+async function getPublishedBlogs() {
+  const now = Date.now();
+  if (cachedBlogs && (now - cacheTimestamp) < CACHE_TTL_MS) {
+    return cachedBlogs;
+  }
+
+  if (inFlightFetch) {
+    return inFlightFetch;
+  }
+
+  inFlightFetch = (async () => {
+    try {
+      const { data, error } = await supabase
+        .from('blogs')
+        .select('*')
+        .eq('published', true)
+        .order('publishDate', { ascending: false });
+
+      if (error) throw error;
+      cachedBlogs = data || [];
+      cacheTimestamp = Date.now();
+      return cachedBlogs;
+    } catch (err) {
+      if (cachedBlogs) {
+        console.error('Supabase fetch failed, serving stale cache:', err.message || err);
+        return cachedBlogs;
+      }
+      throw err;
+    } finally {
+      inFlightFetch = null;
+    }
+  })();
+
+  return inFlightFetch;
+}
+
+function filterBlogs(blogs, category, search) {
+  let result = blogs;
+  if (category) {
+    const catLower = String(category).toLowerCase();
+    result = result.filter(b =>
+      (b.title && b.title.toLowerCase().includes(catLower)) ||
+      (b.content && b.content.toLowerCase().includes(catLower)) ||
+      (b.excerpt && b.excerpt.toLowerCase().includes(catLower))
+    );
+  }
+  if (search) {
+    const searchLower = String(search).toLowerCase();
+    result = result.filter(b =>
+      (b.title && b.title.toLowerCase().includes(searchLower)) ||
+      (b.content && b.content.toLowerCase().includes(searchLower)) ||
+      (b.excerpt && b.excerpt.toLowerCase().includes(searchLower))
+    );
+  }
+  return result;
+}
 
 // Helper function to format date
 function formatToDDMMYYYY(dateString) {
@@ -31,25 +96,12 @@ router.get('/api/posts', async (req, res) => {
     const offset = parseInt(req.query.offset) || 0;
     const limit = parseInt(req.query.limit) || 3;
 
-    let query = supabase
-      .from('blogs')
-      .select('*')
-      .eq('published', true)
-      .order('publishDate', { ascending: false });
+    const allBlogs = await getPublishedBlogs();
+    const filtered = filterBlogs(allBlogs, category, search);
+    const posts = filtered.slice(offset, offset + limit);
 
-    if (category) {
-      query = query.or(`title.ilike.%${category}%,content.ilike.%${category}%,excerpt.ilike.%${category}%`);
-    }
-
-    if (search) {
-      query = query.or(`title.ilike.%${search}%,content.ilike.%${search}%,excerpt.ilike.%${search}%`);
-    }
-
-    const { data: posts, error } = await query.range(offset, offset + limit - 1);
-
-    if (error) throw error;
-
-    res.json({ posts: posts || [] });
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+    res.json({ posts });
   } catch (error) {
     console.error('Error fetching more posts:', error);
     res.status(500).json({ error: 'Error loading posts' });
@@ -61,60 +113,18 @@ router.get('/', async (req, res) => {
   try {
     const category = req.query.category;
     const search = req.query.search;
-    const page = parseInt(req.query.page) || 1;
+    const page = Math.max(1, parseInt(req.query.page) || 1);
     const postsPerPage = 6; // Show 6 initially
     const offset = (page - 1) * postsPerPage;
 
-    let query = supabase
-      .from('blogs')
-      .select('*')
-      .eq('published', true)
-      .order('publishDate', { ascending: false });
+    const allBlogs = await getPublishedBlogs();
+    const filtered = filterBlogs(allBlogs, category, search);
+    const count = filtered.length;
+    const posts = filtered.slice(offset, offset + postsPerPage);
 
-    if (category) {
-      query = query.or(`title.ilike.%${category}%,content.ilike.%${category}%,excerpt.ilike.%${category}%`);
-    }
-
-    if (search) {
-      query = query.or(`title.ilike.%${search}%,content.ilike.%${search}%,excerpt.ilike.%${search}%`);
-    }
-
-    const { data: posts, error } = await query.range(offset, offset + postsPerPage - 1);
-
-    if (error) throw error;
-
-    // Get total count
-    let countQuery = supabase
-      .from('blogs')
-      .select('*', { count: 'exact', head: true })
-      .eq('published', true);
-
-    if (category) {
-      countQuery = countQuery.or(`title.ilike.%${category}%,content.ilike.%${category}%,excerpt.ilike.%${category}%`);
-    }
-
-    if (search) {
-      countQuery = countQuery.or(`title.ilike.%${search}%,content.ilike.%${search}%,excerpt.ilike.%${search}%`);
-    }
-
-    const { count } = await countQuery;
     const totalPages = Math.ceil(count / postsPerPage);
     const hasMorePosts = count > postsPerPage;
 
-    // Get all unique categories for filtering (Currently disabled as categories column does not exist)
-    const { data: allBlogs } = await supabase
-      .from('blogs')
-      .select('id')
-      .eq('published', true);
-
-    const categoriesSet = new Set();
-    if (allBlogs) {
-      allBlogs.forEach(blog => {
-        if (blog.categories && Array.isArray(blog.categories)) {
-          blog.categories.forEach(cat => categoriesSet.add(cat));
-        }
-      });
-    }
     const categories = [
       'Student Life',
       'Canada',
@@ -124,12 +134,8 @@ router.get('/', async (req, res) => {
     ].sort();
 
     // Render the blog content
-    const ejs = require('ejs');
-    const fs = require('fs');
-    const path = require('path');
-
     const blogContent = await ejs.renderFile(path.join(__dirname, '../views/blog/index.ejs'), {
-      posts: posts || [],
+      posts,
       currentOffset: offset,
       hasMorePosts,
       category,
@@ -147,12 +153,10 @@ router.get('/', async (req, res) => {
       body: blogContent
     });
 
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
     res.send(fullPage);
   } catch (error) {
     console.error('Error fetching blog posts:', error);
-    const ejs = require('ejs');
-    const path = require('path');
-
     const errorContent = await ejs.renderFile(path.join(__dirname, '../views/error.ejs'), {
       message: 'Error loading blog posts',
       status: 500
@@ -160,6 +164,8 @@ router.get('/', async (req, res) => {
 
     const fullPage = await ejs.renderFile(path.join(__dirname, '../views/layouts/main.ejs'), {
       title: 'Error | Cannoga Blog',
+      metaDescription: 'An error occurred while loading blog posts.',
+      ogImage: null,
       body: errorContent
     });
 
@@ -180,20 +186,12 @@ router.get('/:slug', async (req, res) => {
       .replace(/-+/g, '-')
       .replace(/^-+|-+$/g, '');
 
-    // Search by exact slug, decoded slug, or sanitized slug
-    const { data: posts, error } = await supabase
-      .from('blogs')
-      .select('*')
-      .or(`slug.eq.${rawSlug},slug.eq.${decodedSlug},slug.eq.${sanitizedSlug}`)
-      .eq('published', true)
-      .limit(1);
+    const allBlogs = await getPublishedBlogs();
+    const post = allBlogs.find(
+      b => b.slug === rawSlug || b.slug === decodedSlug || b.slug === sanitizedSlug
+    ) || null;
 
-    const post = posts && posts.length > 0 ? posts[0] : null;
-
-    if (error || !post) {
-      const ejs = require('ejs');
-      const path = require('path');
-
+    if (!post) {
       const errorContent = await ejs.renderFile(path.join(__dirname, '../views/error.ejs'), {
         message: 'Blog post not found',
         status: 404
@@ -201,48 +199,31 @@ router.get('/:slug', async (req, res) => {
 
       const fullPage = await ejs.renderFile(path.join(__dirname, '../views/layouts/main.ejs'), {
         title: 'Post Not Found | Cannoga Blog',
+        metaDescription: 'The requested blog post could not be found.',
+        ogImage: null,
         body: errorContent
       });
 
       return res.status(404).send(fullPage);
     }
 
-    // Get other blogs for "Keep Reading"
-    const { data: otherBlogs } = await supabase
-      .from('blogs')
-      .select('*')
-      .neq('id', post.id)
-      .eq('published', true)
-      .order('publishDate', { ascending: false })
-      .limit(2);
-
-    // Get all published blogs to find prev/next
-    const { data: allBlogs } = await supabase
-      .from('blogs')
-      .select('*')
-      .eq('published', true)
-      .order('publishDate', { ascending: false });
+    const otherBlogs = allBlogs.filter(b => b.id !== post.id).slice(0, 2);
 
     let prevBlog = null;
     let nextBlog = null;
 
-    if (allBlogs) {
-      const currentIndex = allBlogs.findIndex(b => b.id === post.id);
-      if (currentIndex > 0) {
-        prevBlog = allBlogs[currentIndex - 1];
-      }
-      if (currentIndex < allBlogs.length - 1 && currentIndex !== -1) {
-        nextBlog = allBlogs[currentIndex + 1];
-      }
+    const currentIndex = allBlogs.findIndex(b => b.id === post.id);
+    if (currentIndex > 0) {
+      prevBlog = allBlogs[currentIndex - 1];
+    }
+    if (currentIndex < allBlogs.length - 1 && currentIndex !== -1) {
+      nextBlog = allBlogs[currentIndex + 1];
     }
 
     // Render the blog content
-    const ejs = require('ejs');
-    const path = require('path');
-
     const blogContent = await ejs.renderFile(path.join(__dirname, '../views/blog/post.ejs'), {
       post,
-      otherBlogs: otherBlogs || [],
+      otherBlogs,
       prevBlog,
       nextBlog,
       formatToDDMMYYYY
@@ -255,12 +236,10 @@ router.get('/:slug', async (req, res) => {
       body: blogContent
     });
 
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
     res.send(fullPage);
   } catch (error) {
     console.error('Error fetching blog post:', error);
-    const ejs = require('ejs');
-    const path = require('path');
-
     const errorContent = await ejs.renderFile(path.join(__dirname, '../views/error.ejs'), {
       message: 'Error loading blog post: ' + (error?.message || 'Server error'),
       status: 500
@@ -268,6 +247,8 @@ router.get('/:slug', async (req, res) => {
 
     const fullPage = await ejs.renderFile(path.join(__dirname, '../views/layouts/main.ejs'), {
       title: 'Error | Cannoga Blog',
+      metaDescription: 'An error occurred while loading this blog post.',
+      ogImage: null,
       body: errorContent
     });
 

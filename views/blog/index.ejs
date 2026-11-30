@@ -229,7 +229,7 @@
                                     </h3>
 
                                     <p class="text-sm font-medium text-white/90 leading-relaxed line-clamp-3">
-                                        <%= post.excerpt || post.content.replace(/<[^>]*>/g, '').substring(0, 180) %>
+                                        <%= post.excerpt || (post.content || '').replace(/<[^>]*>/g, '').substring(0, 180) %>
                                     </p>
                                 </div>
 
